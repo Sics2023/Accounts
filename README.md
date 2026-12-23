@@ -30,6 +30,7 @@ To move to another computer, copy the `data` folder and `.env` across yourself. 
 
 - **Projects**: pending is total cost minus payments.
 - **AMC and hosting**: a bill is added in each month it falls due. Payments clear the oldest bill first. A new rate applies to future bills only.
+- **Progress**: each project has its own stage, percent complete and current work, edited from the project.
 - **Shelved or set aside**: shown, but left out of total pending.
 - **Payment log**: a lump sum can be matched to the project payments it covered. Its date then applies to them in reports. Until then it is reported as "Not matched".
 - **Years**: April to March by default, or January to December.
@@ -38,4 +39,10 @@ To move to another computer, copy the `data` folder and `.env` across yourself. 
 
 Set `HOST=0.0.0.0` and a strong `APP_PASSWORD`, and serve it over HTTPS. The app refuses to open to the network without a password. The host must run Node.js and keep the `data` folder between restarts.
 
-On cPanel, use **Setup Node.js App** with Node.js 22.13 or newer and `app.cjs` as the startup file.
+On cPanel, use **Setup Node.js App** with Node.js 22.13 or newer and `app.cjs` as the startup file. Set `APP_EMAIL` and `APP_PASSWORD` as environment variables there instead of uploading `.env`.
+
+To deploy each push by itself, clone this repo with **Git Version Control** and add a cron job every 5 minutes (change the path to yours):
+
+```
+cd /home/USER/accounts-app && a=$(git rev-parse HEAD) && git pull -q --ff-only && [ "$a" != "$(git rev-parse HEAD)" ] && mkdir -p tmp && touch tmp/restart.txt
+```

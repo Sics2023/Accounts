@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { INTERVALS, addMonths } from '../public/calc.js';
+import { INTERVALS, STAGES, addMonths } from '../public/calc.js';
 
 // All money is stored as integer paise. Months are 'YYYY-MM', dates 'YYYY-MM-DD'.
 const SCHEMA = `
@@ -22,7 +22,11 @@ CREATE TABLE IF NOT EXISTS items (
   frequency TEXT NOT NULL DEFAULT 'None',
   rate INTEGER NOT NULL DEFAULT 0,
   first_month TEXT,
-  notes TEXT NOT NULL DEFAULT ''
+  notes TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT '',
+  percent INTEGER,
+  current_work TEXT NOT NULL DEFAULT '',
+  progress_at TEXT
 );
 CREATE TABLE IF NOT EXISTS bills (
   id INTEGER PRIMARY KEY,
@@ -56,6 +60,7 @@ CREATE TABLE IF NOT EXISTS work (
   body TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS checks (id INTEGER PRIMARY KEY, body TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -97,6 +102,12 @@ const ref = (v) => {
 };
 const refRequired = (v) => ref(v) ?? (() => { throw new UserError('Choose a project or client'); })();
 
+const percent = (v) => {
+  if (v === null || v === '') return null;
+  if (!Number.isInteger(v) || v < 0 || v > 100) throw new UserError('Percent complete must be a whole number from 0 to 100');
+  return v;
+};
+
 const FIELDS = {
   items: {
     kind: oneOf('Kind', ['project', 'amc', 'hosting']), name: required('Name'), category: str(60),
@@ -104,6 +115,7 @@ const FIELDS = {
     total: money(0), start_date: date, scope_done: str(5000), scope_left: str(5000),
     set_aside: flag, set_aside_reason: str(500), hosting: str(60), domain: str(60),
     frequency: oneOf('Frequency', ['None', ...Object.keys(INTERVALS)]), rate: money(0), first_month: month, notes: str(5000),
+    stage: oneOf('Stage', ['', ...STAGES]), percent, current_work: str(1000),
   },
   bills: { amount: money(0), waived: flag },
   receipts: { date, amount: money(1), mode: str(60), note: str(500) },
@@ -113,16 +125,34 @@ const FIELDS = {
 };
 const REQUIRED = { items: ['kind', 'name'], receipts: ['amount'], payments: ['item_id', 'amount'], work: ['item_id', 'month', 'body'] };
 
-const localMonth = () => {
+const localDate = () => {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+const localMonth = () => localDate().slice(0, 7);
+
+// Databases made before progress tracking get the new columns on the next start.
+// A percentage already written in the work notes ("95% completed") is carried over.
+function migrate(db) {
+  if (db.prepare('PRAGMA table_info(items)').all().some((c) => c.name === 'stage')) return;
+  db.exec(`BEGIN;
+    ALTER TABLE items ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN percent INTEGER;
+    ALTER TABLE items ADD COLUMN current_work TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN progress_at TEXT;`);
+  for (const i of db.prepare("SELECT id, scope_done FROM items WHERE kind = 'project'").all()) {
+    const found = /^(\d{1,3})% completed?\b/i.exec(i.scope_done);
+    if (found && Number(found[1]) <= 100) db.prepare('UPDATE items SET percent = ? WHERE id = ?').run(Number(found[1]), i.id);
+  }
+  db.exec('COMMIT');
+}
 
 export function openDb(path, { thisMonth = localMonth } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  migrate(db);
   const all = (sql, ...a) => db.prepare(sql).all(...a).map((r) => ({ ...r }));
   const get = (sql, ...a) => db.prepare(sql).get(...a);
 
@@ -198,6 +228,7 @@ export function openDb(path, { thisMonth = localMonth } = {}) {
         const old = FIELDS[table] && get(`SELECT * FROM ${table} WHERE id = ?`, id);
         if (!old) throw new UserError('This record no longer exists');
         if (table === 'items' && data.kind && data.kind !== old.kind) throw new UserError('The kind cannot be changed');
+        if (table === 'items' && ['stage', 'percent', 'current_work'].some((k) => data[k] !== undefined && data[k] !== old[k])) data.progress_at = localDate();
         const keys = Object.keys(data);
         if (keys.length) db.prepare(`UPDATE ${table} SET ${keys.map((k) => `${k} = ?`)} WHERE id = ?`).run(...Object.values(data), id);
         // Moving the first bill month re-raises the whole schedule.
@@ -215,6 +246,14 @@ export function openDb(path, { thisMonth = localMonth } = {}) {
       if (key !== 'hosting_cost') throw new UserError('Unknown setting');
       db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, String(money(0)(value)));
     },
+    // Kept in the database so a server restart does not sign anyone out. Only a hash is stored,
+    // and it includes the password, so changing the password ends every session.
+    addSession(hash, expires) {
+      db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
+      db.prepare('INSERT INTO sessions VALUES (?, ?)').run(hash, expires);
+    },
+    hasSession: (hash) => !!get('SELECT 1 FROM sessions WHERE hash = ? AND expires > ?', hash, Date.now()),
+    endSession: (hash) => { db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash); },
     // One copy per day, newest 30 kept.
     backup(dir) {
       mkdirSync(dir, { recursive: true });

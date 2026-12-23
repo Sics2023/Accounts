@@ -110,3 +110,43 @@ test('sign-in guards the data', async () => {
     assert.equal((await login({ email: 'me@example.com', password: 'test-pass' })).status, 429);
   } finally { server.close(); }
 });
+
+test('sign-in survives a restart, and ends on sign out or a password change', async () => {
+  const db = fresh();
+  const run = async (password, fn) => {
+    const server = createApp(db, { email: 'me@example.com', password }).listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    try { return await fn(`http://127.0.0.1:${server.address().port}/api`); } finally { server.close(); }
+  };
+  const json = { 'Content-Type': 'application/json' };
+  const status = (password, cookie) => run(password, async (u) => (await fetch(`${u}/state`, { headers: { cookie } })).status);
+  const cookie = await run('one', async (u) => (await fetch(`${u}/login`, { method: 'POST', headers: json, body: '{"email":"me@example.com","password":"one"}' })).headers.get('set-cookie').split(';')[0]);
+  assert.equal(await status('one', cookie), 200);
+  assert.equal(await status('two', cookie), 401);
+  await run('one', (u) => fetch(`${u}/logout`, { method: 'POST', headers: { cookie } }));
+  assert.equal(await status('one', cookie), 401);
+});
+
+test('progress is saved per project, and older databases gain the columns', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'accounts-')), path = join(dir, 'a.db');
+  try {
+    let db = openDb(path);
+    const a = db.insert('items', { kind: 'project', name: 'A', scope_done: '95% completed' }), b = db.insert('items', { kind: 'project', name: 'B', total: 500 });
+    for (const c of ['stage', 'percent', 'current_work', 'progress_at']) db.raw.exec(`ALTER TABLE items DROP COLUMN ${c}`);
+    db.raw.close();
+    db = openDb(path);
+    db.update('items', b, { stage: 'Design', percent: 40, current_work: 'Home page' });
+    const [x, y] = db.state().items;
+    assert.equal(x.percent, 95);
+    assert.equal(x.stage, '');
+    assert.deepEqual([y.stage, y.percent, y.current_work, y.total], ['Design', 40, 'Home page', 500]);
+    assert.match(y.progress_at, /^\d{4}-\d\d-\d\d$/);
+    db.update('items', b, { percent: null });
+    assert.equal(db.state().items[1].percent, null);
+    for (const percent of [101, -1, 4.5]) assert.throws(() => db.update('items', a, { percent }), /0 to 100/);
+    db.raw.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -1,5 +1,6 @@
 // Money rules shared by the server, the screens and the tests. Amounts are integer paise.
 export const INTERVALS = { Monthly: 1, Quarterly: 3, 'Half yearly': 6, Annual: 12 };
+export const STAGES = ['Not started', 'Planning', 'Design', 'Development', 'Waiting for content', 'Client review', 'Testing', 'Live'];
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 export function addMonths(month, n) {
