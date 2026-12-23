@@ -1,4 +1,4 @@
-import { INTERVALS, MONTHS, STAGES, balances, totals, collections, receiptUse, suggestions, report, years, yearLabel, yearOf, monthLabel, sum } from './calc.js';
+import { INTERVALS, MONTHS, STAGES, balances, totals, pendingItems, collections, receiptUse, suggestions, report, years, yearLabel, yearOf, monthLabel, sum } from './calc.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -13,7 +13,6 @@ const MODES = ['AC NEFT/UPI', 'UPI', 'Cash', 'Cheque'];
 
 let state; let items = [];
 const ui = {
-  owedAll: false,
   projects: { q: '', show: 'pending' }, amc: { q: '' }, payments: { tab: 'payments', q: '' },
   report: { by: 'month', yearType: 'fy', year: undefined, month: null, item: null, kind: '', more: false },
 };
@@ -48,6 +47,7 @@ const ICONS = {
   overview: '<path d="M4 11.5 12 5l8 6.5V20h-5.5v-5h-5v5H4z"/>', projects: '<path d="M3.5 7.5h17V19h-17zM9 7.5V5h6v2.5M3.5 12.5h17"/>',
   amc: '<path d="M20 11a8 8 0 0 0-14-4.5L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14 4.5l2-2M20 20v-4.5h-4.5"/>', hosting: '<path d="M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01"/>',
   payments: '<path d="M7 5h10M7 9h10M7 5c6 0 6 8 0 8l7 6.5"/>', reports: '<path d="M4 20h16M7 16v-5M12 16V5M17 16V9"/>',
+  pending: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', close: '<path d="M6 6l12 12M18 6 6 18"/>', search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>', down: '<path d="m6 9 6 6 6-6"/>',
   out: '<path d="M14 5H5v14h9M10 12h10M17 8.5l3.5 3.5-3.5 3.5"/>', save: '<path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 20h14"/>',
 };
@@ -68,7 +68,7 @@ const statusTag = (i) => `${tag(i.status)}${i.set_aside && i.status !== 'Shelved
 // Finished and shelved projects do not need a progress bar.
 const tracking = (i) => i.kind === 'project' && !['Completed', 'Shelved'].includes(i.status);
 const progressBar = (i) => (i.percent == null ? '' : `<span class="prog" role="img" aria-label="${i.percent}% complete"><span class="meter"><i style="width:${i.percent}%"></i></span>${i.percent}%</span>`);
-const unpaid = (i) => i.bills.filter((b) => b.pending >= 100).map((b) => monthLabel(b.month).slice(0, 3)).join(', ');
+const unpaid = (i) => i.bills.filter((b) => b.pending >= 100).map((b) => (b.month.slice(0, 4) === state.month.slice(0, 4) ? monthLabel(b.month).slice(0, 3) : monthLabel(b.month))).join(', ');
 const opt = (v, label, cur) => `<option value="${esc(v)}"${String(v) === String(cur ?? '') ? ' selected' : ''}>${esc(label)}</option>`;
 const itemOptions = (cur) => ['project', 'amc', 'hosting'].map((k) => `<optgroup label="${k === 'project' ? 'Projects' : KIND[k]}">${items.filter((i) => i.kind === k).sort((a, b) => a.name.localeCompare(b.name)).map((i) => opt(i.id, i.name, cur)).join('')}</optgroup>`).join('');
 const matches = (q, ...t) => t.join(' ').toLowerCase().includes(q.trim().toLowerCase());
@@ -78,7 +78,12 @@ const asideSum = (list) => sum(list.filter((i) => i.set_aside), (i) => i.pending
 // Shelved and set-aside money is shown beside the total, never inside it.
 const livePending = (list) => rs(sum(list, (i) => i.pending) - asideSum(list));
 const asideNote = (list) => (asideSum(list) ? `<p class="note">${rs(asideSum(list))} more is shelved or set aside, so it is not in the pending total.</p>` : '');
-const amcSwitch = (on) => `<div class="seg phone-only" role="group" aria-label="AMC or hosting"><button data-act="go" data-v="amc" aria-pressed="${on === 'amc'}">AMC</button><button data-act="go" data-v="hosting" aria-pressed="${on === 'hosting'}">Hosting</button></div>`;
+const asideList = () => {
+  const list = items.filter((i) => i.set_aside && i.pending);
+  return list.length ? `<details class="panel"><summary><span>Shelved and set aside, ${rs(sum(list, (i) => i.pending))}</span> ${icon('down')}</summary>${table(['t:Name', 'v:Pending'], list.map((i) => [`${nameBtn(i)}<small>${i.status === 'Shelved' ? 'Shelved. ' : ''}${esc(i.set_aside_reason)}</small>`, rs(i.pending)]))}</details>` : '';
+};
+// Phones have five tabs, so these three pages share the Projects tab.
+const workSwitch = (on) => `<div class="seg phone-only" role="group" aria-label="Projects, AMC or hosting">${[['projects', 'Projects'], ['amc', 'AMC'], ['hosting', 'Hosting']].map(([v, l]) => `<button data-act="go" data-v="${v}" aria-pressed="${on === v}">${l}</button>`).join('')}</div>`;
 
 // Charts are drawn after layout, at the real width, so labels stay readable on every screen.
 let plots = [];
@@ -114,22 +119,36 @@ const pages = {
   overview() {
     const t = totals(items), owed = items.filter((i) => i.pending && !i.set_aside).sort((a, b) => b.pending - a.pending);
     const y = yearOf(state.month, 'fy'), r = report(state, { by: 'month', yearType: 'fy', year: y }), amc = t.amc + t.hosting;
-    const checks = state.checks.filter((c) => !c.done), aside = items.filter((i) => i.set_aside && i.pending), show = ui.owedAll ? owed : owed.slice(0, 8);
+    const checks = state.checks.filter((c) => !c.done), show = owed.slice(0, 8);
     return `<div class="head"><h1>Overview</h1><button class="main wide-only" data-act="pay">${icon('plus')}Record payment</button></div>
       <section class="hero"><div><p>Total pending</p><div class="big">${rs(t.pending)}</div><small>From ${owed.length} projects and clients</small></div>
         <div><div class="split">${t.project ? `<i style="flex:${t.project};background:#6ea1ee"></i>` : ''}${amc ? `<i style="flex:${amc};background:var(--s-amc)"></i>` : ''}</div><div class="keys"><div><span><i style="background:#6ea1ee"></i>Projects</span><b>${rs(t.project)}</b></div><div><span><i style="background:var(--s-amc)"></i>AMC</span><b>${rs(amc)}</b></div></div></div></section>
       ${stats([['Received to date', rs(t.received)], [`Received in ${yearLabel(y, 'fy')}`, rs(r.total.received)], ['Shelved or set aside', rs(t.setAside)]])}
       <div class="two"><section class="panel"><header><h2>Payments to follow up</h2></header>${table(['t:Name', 'm:Details', 'v:Pending', 'a:'], show.map((i) => [nameBtn(i), i.kind === 'project' ? `Project, ${esc(i.status.toLowerCase())}` : `${KIND[i.kind]}, unpaid ${unpaid(i)}`, pend(i.pending), payBtn(i)]), null, 'Everything is paid')}
-        ${owed.length > 8 ? `<div class="note"><button class="text" data-act="owed">${ui.owedAll ? 'Show fewer' : `Show all ${owed.length}`}</button></div>` : ''}</section>
+        ${owed.length > 8 ? `<div class="note"><button class="text" data-act="go" data-v="pending">See all ${owed.length} pending</button></div>` : ''}</section>
       <div><section class="panel"><header><h2>Received in ${yearLabel(y, 'fy')}</h2><strong>${rs(r.total.received)}</strong></header><div class="pad">${chart(r.rows)}</div>${r.noMonth ? `<p class="note">${rs(r.noMonth)} more was received with no date recorded, so it is in no month.</p>` : ''}</section>
       ${checks.length ? `<details class="panel checks"><summary>${checks.length} things in the sheets to check ${icon('down')}</summary><ul>${checks.map((c) => `<li><span>${esc(c.body)}</span><button class="small" data-act="check" data-id="${c.id}">Mark done</button></li>`).join('')}</ul></details>` : ''}
-      ${aside.length ? `<details class="panel"><summary><span>Shelved and set aside, ${rs(t.setAside)}</span> ${icon('down')}</summary>${table(['t:Name', 'v:Pending'], aside.map((i) => [`${nameBtn(i)}<small>${i.status === 'Shelved' ? 'Shelved. ' : ''}${esc(i.set_aside_reason)}</small>`, rs(i.pending)]))}</details>` : ''}</div></div>`;
+      ${asideList()}</div></div>`;
+  },
+
+  // Same layout as the Pending Payments tab in the sheet.
+  pending() {
+    const t = totals(items), projects = pendingItems(items, 'project'), amc = pendingItems(items, 'amc'), hosting = pendingItems(items, 'hosting');
+    const billed = (list, title, total) => `<section class="panel"><header><h2>${title}<small>${list.length} ${list.length === 1 ? 'client' : 'clients'}</small></h2><strong class="due">${rs(total)}</strong></header>${table(['t:Client', 'm:Billing period', 'l:Per bill', 'l:Bills due', 'v:Pending', 'a:'], list.map((i) => [nameBtn(i), `${esc(i.frequency)}: ${unpaid(i)}`, exact(i.rate), i.bills.filter((b) => b.pending >= 100).length, pend(i.pending), payBtn(i)]),
+      ['Total', '', '', sum(list, (i) => i.bills.filter((b) => b.pending >= 100).length), rs(total), ''], 'Every bill is paid')}</section>`;
+    return `<div class="print-only"><img src="logo.png" alt=""><div>ATTITUDE N' ALTITUDE<p>Pending payments, as of ${day(today())}</p></div></div>
+      <div class="head"><div><h1>Pending</h1><p>As of ${day(today())}</p></div><div class="row"><button data-act="print">Print or PDF</button><button class="main wide-only" data-act="pay">${icon('plus')}Record payment</button></div></div>
+      ${stats([['Total pending', rs(t.pending)], ['Projects', rs(t.project)], ['AMC', rs(t.amc)], ...(t.hosting ? [['Hosting', rs(t.hosting)]] : [])])}
+      <section class="panel"><header><h2>Project payments<small>${projects.length} ${projects.length === 1 ? 'project' : 'projects'}</small></h2><strong class="due">${rs(t.project)}</strong></header>${table(['t:Project', 'm:Type', 'l:Total cost', 'l:Received', 'v:Pending', 'a:'], projects.map((i) => [nameBtn(i), esc(i.category), rs(i.total), rs(i.received), pend(i.pending), payBtn(i)]),
+        ['Total', '', rs(sum(projects, (i) => i.total)), rs(sum(projects, (i) => i.received)), rs(t.project), ''], 'Every project is fully paid')}</section>
+      ${billed(amc, 'AMC charges', t.amc)}${hosting.length ? billed(hosting, 'Hosting charges', t.hosting) : ''}${asideList()}
+      <p class="muted">A project or client leaves this page when it is fully paid, and comes back if any amount is left again.</p>`;
   },
 
   projects() {
     const f = ui.projects;
     const list = items.filter((i) => i.kind === 'project' && matches(f.q, i.name, i.category, i.status) && (f.show === 'all' || (f.show === 'pending' ? i.pending : !i.pending)));
-    return `<div class="head"><h1>Projects</h1><button class="main" data-act="new" data-kind="project">${icon('plus')}Add project</button></div>
+    return `<div class="head"><h1>Projects</h1><button class="main" data-act="new" data-kind="project">${icon('plus')}Add project</button></div>${workSwitch('projects')}
       <div class="tools"><div class="seg" role="group" aria-label="Show">${[['pending', 'Pending'], ['paid', 'Paid'], ['all', 'All']].map(([v, l]) => `<button data-act="show" data-v="${v}" aria-pressed="${f.show === v}">${l}</button>`).join('')}</div>${search('projects.q', f.q, 'projects')}</div>
       <section class="panel">${table(['t:Project', 'm:Status', 'm p:Progress', 'l:Cost', 'l:Received', 'v:Pending', 'a:'], list.map((i) => [`${nameBtn(i)}<small>${tracking(i) && i.current_work ? `Now: ${esc(i.current_work)}` : tracking(i) && i.scope_left ? `Left: ${esc(i.scope_left)}` : esc(i.category)}</small>`, statusTag(i), tracking(i) ? `<button class="progress" data-act="progress" data-id="${i.id}" aria-label="Update progress for ${esc(i.name)}">${i.stage || i.percent != null ? `<span>${esc(i.stage || 'Stage not set')}</span>${progressBar(i)}` : 'Set progress'}</button>` : '', rs(i.total), rs(i.received), i.billed || i.received ? pend(i.pending) : '<span class="muted">No charge</span>', i.pending ? payBtn(i) : '']),
         [`${list.length} projects`, '', '', rs(sum(list, (i) => i.total)), rs(sum(list, (i) => i.received)), livePending(list), ''], 'No projects match')}${asideNote(list)}</section>`;
@@ -137,7 +156,7 @@ const pages = {
 
   amc() {
     const list = items.filter((i) => i.kind === 'amc' && matches(ui.amc.q, i.name, i.frequency));
-    return `<div class="head"><h1>AMC clients</h1><button class="main" data-act="new" data-kind="amc">${icon('plus')}Add client</button></div>${amcSwitch('amc')}${search('amc.q', ui.amc.q, 'clients')}
+    return `<div class="head"><h1>AMC clients</h1><button class="main" data-act="new" data-kind="amc">${icon('plus')}Add client</button></div>${workSwitch('amc')}${search('amc.q', ui.amc.q, 'clients')}
       <section class="panel">${table(['t:Client', 'm:Billing', 'l:Per bill', 'l:Billed', 'l:Received', 'v:Pending', 'a:'], list.map((i) => [`${nameBtn(i)}${unpaid(i) ? `<small>Unpaid: ${unpaid(i)}</small>` : ''}`, i.frequency === 'None' ? 'Not billed' : esc(i.frequency), i.rate ? exact(i.rate) : '', i.billed ? rs(i.billed) : '', i.billed ? rs(i.received) : '', i.billed ? pend(i.pending) : '', i.pending ? payBtn(i) : '']),
         [`${list.length} clients`, '', '', rs(sum(list, (i) => i.billed)), rs(sum(list, (i) => i.received)), livePending(list), ''], 'No clients match')}${asideNote(list)}<p class="note">New bills are added by themselves at the start of each month they fall due.</p></section>`;
   },
@@ -145,7 +164,7 @@ const pages = {
   hosting() {
     const list = items.filter((i) => i.kind === 'hosting'), cost = Number(state.settings.hosting_cost ?? 0), live = list.filter((i) => i.status === 'Active');
     const plan = sum(live, (i) => i.rate * 12 / (INTERVALS[i.frequency] ?? 12));
-    return `<div class="head"><h1>Hosting</h1><button class="main" data-act="new" data-kind="hosting">${icon('plus')}Add client</button></div>${amcSwitch('hosting')}
+    return `<div class="head"><h1>Hosting</h1><button class="main" data-act="new" data-kind="hosting">${icon('plus')}Add client</button></div>${workSwitch('hosting')}
       ${stats([['Planned profit a year', rs(plan - cost)], ['Planned charges', rs(plan)], ['Server cost', `${rs(cost)} <button class="text small" data-act="cost">Change</button>`], ['Cost per client', live.length ? rs(cost / live.length) : '₹0']])}
       <section class="panel">${table(['t:Client', 'm:Billing', 'l:Per bill', 'l:Received', 'v:Pending', 'a:'], list.map((i) => [nameBtn(i), i.first_month ? `${esc(i.frequency)} from ${monthLabel(i.first_month)}` : 'Not started', exact(i.rate), i.billed ? rs(i.received) : '', i.billed ? pend(i.pending) : '', i.pending ? payBtn(i) : '']))}
       <p class="note">To start charging a client, open it, choose Edit and set the first bill month. Until then it is not counted as pending.</p></section>`;
@@ -201,7 +220,7 @@ const pages = {
 const entryTable = (rows) => table(['t:Project or client', 'm:Date', 'm:Type', 'm:Mode', 'v:Amount', 'a:'], rows.map((c) => [`${c.item ? nameBtn(c.item) : 'Not matched to a project'}${c.note ? `<small>${esc(c.note)}</small>` : ''}`, day(c.date), KIND[c.kind], esc(c.mode), exact(c.amount), c.type === 'payment' ? `<button class="small" data-act="editpay" data-id="${c.id}">Edit</button>` : `<button class="small" data-act="match" data-id="${c.id}">Match</button>`]),
   [`${rows.length} payments`, '', '', '', rs(sum(rows, (c) => c.amount)), ''], 'No payments here');
 
-const NAV = [['overview', 'Overview'], ['projects', 'Projects'], ['amc', 'AMC'], ['hosting', 'Hosting'], ['payments', 'Payments'], ['reports', 'Reports']];
+const NAV = [['overview', 'Overview'], ['pending', 'Pending'], ['projects', 'Projects'], ['amc', 'AMC'], ['hosting', 'Hosting'], ['payments', 'Payments'], ['reports', 'Reports']];
 const here = () => (pages[location.hash.slice(1)] ? location.hash.slice(1) : 'overview');
 function render() {
   const page = here(), active = document.activeElement?.dataset?.f, pos = active && document.activeElement.selectionStart;
@@ -212,8 +231,8 @@ function render() {
   $('#app').innerHTML = `<div class="shell"><nav class="side" aria-label="Main"><div class="mark"><img src="logo-light.png" alt="" width="167" height="160">${brand}</div>${NAV.map((n) => link(n, n[0] === page)).join('')}${state.locked ? `<button data-act="logout">${icon('out')}Sign out</button>` : ''}</nav>
     <header class="topbar"><img src="logo-light.png" alt="" width="167" height="160">${brand}${state.locked ? `<button class="icon" data-act="logout" aria-label="Sign out">${icon('out')}</button>` : ''}</header>
     <main data-page="${page}">${pages[page]()}</main>
-    ${['overview', 'payments'].includes(page) ? `<button class="main fab" data-act="pay">${icon('plus')}Payment</button>` : ''}
-    <nav class="tabs" aria-label="Main">${NAV.filter(([k]) => k !== 'hosting').map((n) => link(n, n[0] === page || (n[0] === 'amc' && page === 'hosting'))).join('')}</nav></div>`;
+    ${['overview', 'pending', 'payments'].includes(page) ? `<button class="main fab" data-act="pay">${icon('plus')}Payment</button>` : ''}
+    <nav class="tabs" aria-label="Main">${NAV.filter(([k]) => !['amc', 'hosting'].includes(k)).map((n) => link(n, n[0] === page || (n[0] === 'projects' && ['amc', 'hosting'].includes(page)))).join('')}</nav></div>`;
   if (page === lastPage) document.querySelectorAll('main details').forEach((d, i) => { d.open = !!open[i]; });
   lastPage = page;
   drawPlots();
@@ -369,7 +388,6 @@ const acts = {
   progress: (d) => progressForm(items.find((i) => i.id === Number(d.id))),
   go: (d) => { location.hash = d.v; },
   show: (d) => { ui.projects.show = d.v; render(); },
-  owed: () => { ui.owedAll = !ui.owedAll; render(); },
   more: () => { ui.report.more = !ui.report.more; render(); },
   new: (d) => itemForm(d.kind),
   match: (d) => matchForm(Number(d.id)),

@@ -40,6 +40,10 @@ export function balances(state) {
   });
 }
 
+// What is still owed, largest first. Worked out from payments every time, so an item leaves the
+// list once it is fully paid and returns if a payment or its cost is changed.
+export const pendingItems = (items, kind) => items.filter((i) => i.kind === kind && i.pending && !i.set_aside).sort((a, b) => b.pending - a.pending || a.name.localeCompare(b.name));
+
 export function totals(items) {
   const live = items.filter((i) => !i.set_aside);
   const of = (kind) => sum(live.filter((i) => i.kind === kind), (i) => i.pending);

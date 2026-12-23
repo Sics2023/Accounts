@@ -200,6 +200,6 @@ button.progress { width: 100%; min-height: 36px; padding: 6px 12px; margin-top: 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media print {
   :root { color-scheme: light; --page: #fff; --surface: #fff; --raised: #fff; --ink: #000; --muted: #444; --line: #ccc; --due: #000; }
-  .side, .topbar, .tabs, .fab, .filters, .seg, .more, main button:not(.link), #toast, #tip { display: none !important; } .shell { display: block; } main { padding: 0; } .panel { border: 0; } tr { break-inside: avoid; }
+  .side, .topbar, .tabs, .fab, .filters, .seg, .more, main button:not(.link), main details, #toast, #tip { display: none !important; } .shell { display: block; } main { padding: 0; } .panel { border: 0; } tr { break-inside: avoid; }
   .print-only { display: flex; align-items: center; gap: 12px; border-bottom: 2px solid #1c4e9c; padding-bottom: 12px; margin-bottom: 16px; font-weight: 700; } .print-only img { height: 44px; } .print-only p { font-weight: 400; color: #444; }
 }

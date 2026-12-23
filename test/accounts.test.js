@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/server.js';
-import { balances, totals, report, addMonths, yearOf } from '../public/calc.js';
+import { balances, totals, pendingItems, report, addMonths, yearOf } from '../public/calc.js';
 
 const fresh = (now = '2026-12') => { const clock = { now }; return Object.assign(openDb(':memory:', { thisMonth: () => clock.now }), { clock }); };
 const amc = (db, o) => db.insert('items', { kind: 'amc', name: 'A', status: 'Active', frequency: 'Quarterly', rate: 70000, first_month: '2026-06', ...o });
@@ -149,4 +149,25 @@ test('progress is saved per project, and older databases gain the columns', asyn
     for (const percent of [101, -1, 4.5]) assert.throws(() => db.update('items', a, { percent }), /0 to 100/);
     db.raw.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a fully paid project leaves the pending list and returns when an amount is left', () => {
+  const db = fresh(), id = db.insert('items', { kind: 'project', name: 'P', total: 50000 });
+  const owed = () => { const l = pendingItems(balances(db.state()), 'project'); return l.length ? l[0].pending : 'gone'; };
+  assert.equal(owed(), 50000);
+  const p = db.insert('payments', { item_id: id, amount: 20000 });
+  assert.equal(owed(), 30000);
+  const q = db.insert('payments', { item_id: id, amount: 30000 });
+  assert.equal(owed(), 'gone');
+  db.update('payments', p, { amount: 15000 });
+  assert.equal(owed(), 5000);
+  db.update('payments', p, { amount: 20000 });
+  assert.equal(owed(), 'gone');
+  db.update('items', id, { total: 60000 });
+  assert.equal(owed(), 10000);
+  db.update('items', id, { total: 50000 });
+  db.remove('payments', q);
+  assert.equal(owed(), 30000);
+  db.update('items', id, { set_aside: 1 });
+  assert.equal(owed(), 'gone');
 });
