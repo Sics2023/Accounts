@@ -1,0 +1,13 @@
+{
+  "name": "accounts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Project and AMC payment tracker with monthly, project-wise and yearly reports",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "import": "node --disable-warning=ExperimentalWarning scripts/import.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  }
+}

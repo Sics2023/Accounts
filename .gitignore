@@ -1,0 +1,7 @@
+# Client names and amounts live here. This repo is public: never commit it.
+data/
+node_modules/
+*.db
+*.db-*
+.env
+.claude/
